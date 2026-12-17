@@ -4,11 +4,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-17
+
 ### Changed
 - `--scope all` no longer implicitly enters `fuseblk` mounts, including local NTFS-3G mounts; opt in using `--include` to scan one.
 
 ### Security
 - Prevent `--scope all` from silently scanning unrecognized or shared filesystems. Known shared or potentially remote types (`virtiofs`, `gfs2`, `ocfs2`, and `fuseblk`) and unknown mount types or missing mount metadata require an explicit `--include`. Added regression tests for filesystem classification and scope overrides.
+- Upgrade CodeQL init and analyze together to v4.39.7, addressing the upstream token exposure advisory (GHSA-r4rr-x8p7-qv2x), and group future CodeQL updates in Dependabot.
+- Update cargo-deny and zizmor GitHub Actions dependencies; update CI action pins.
 
 ## [0.4.0]
 

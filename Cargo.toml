@@ -1,6 +1,6 @@
 [package]
 name = "rootwatch"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 description = "Read-only Linux filesystem scanner for a future SOC-style disk TUI"
 license = "GPL-3.0-only"
