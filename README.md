@@ -41,7 +41,7 @@
     </tr>
     <tr>
       <td><code>--exclude PATH</code></td>
-      <td>never descend into PATH (repeatable)</td>
+      <td>never descend into an absolute PATH (repeatable)</td>
     </tr>
     <tr>
       <td><code>--no-prune</code></td>
