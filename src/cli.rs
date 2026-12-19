@@ -20,7 +20,7 @@ FILESYSTEM SCOPE:
     --include MOUNT    also enter this mountpoint (repeatable; implies
                        --scope select unless --scope all is given; can force
                        pseudo or network mounts)
-    --exclude PATH     never descend into PATH (repeatable)
+    --exclude PATH     never descend into absolute PATH (repeatable)
     --no-prune         do not prune /proc, /sys, /dev and /run
 
 PRIVILEGES:
@@ -118,7 +118,13 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Cli, String> {
                 scope_explicit = true;
             }
             "--include" => cli.include.push(PathBuf::from(value("--include")?)),
-            "--exclude" => cli.exclude.push(PathBuf::from(value("--exclude")?)),
+            "--exclude" => {
+                let path = PathBuf::from(value("--exclude")?);
+                if !path.is_absolute() {
+                    return Err("--exclude requires an absolute path".into());
+                }
+                cli.exclude.push(path);
+            }
             "--elevate-with" => {
                 let v = value("--elevate-with")?;
                 cli.elevate = v
@@ -234,6 +240,20 @@ mod tests {
     fn all_scope_keeps_all_with_includes() {
         let c = p(&["--scope=all", "--include=/mnt/x"]).unwrap();
         assert_eq!(c.scope, ScanScope::All);
+    }
+
+    #[test]
+    fn exclude_requires_an_absolute_path() {
+        assert_eq!(
+            p(&["--exclude", "cache", "/home/example"]).unwrap_err(),
+            "--exclude requires an absolute path"
+        );
+        assert_eq!(
+            p(&["--exclude=/home/example/cache", "/home/example"])
+                .unwrap()
+                .exclude,
+            vec![PathBuf::from("/home/example/cache")]
+        );
     }
 
     #[test]
