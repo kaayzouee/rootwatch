@@ -132,7 +132,7 @@ pub fn render_report(
     } else {
         p!(
             o,
-            "  walked {} of {} used across scanned filesystems ({:.1}%)",
+            "  walked {} across scanned filesystems; {} used ({:.1}% coverage, capped per pool)",
             format_bytes(cov.walked_bytes),
             format_bytes(cov.used_bytes),
             cov.coverage_percent

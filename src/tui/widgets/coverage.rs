@@ -56,7 +56,7 @@ pub fn render(f: &mut Frame, area: Rect, s: &mut AppState) {
         "whole-filesystem coverage does not apply to a scan of a directory".to_string()
     } else {
         format!(
-            "walked {} of {} used",
+            "walked {} · {} used · coverage capped per pool",
             fmt::bytes(cov.walked_bytes),
             fmt::bytes(cov.used_bytes)
         )

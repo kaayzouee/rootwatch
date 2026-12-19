@@ -219,7 +219,9 @@ pub fn assess(result: &ScanResult) -> CoverageReport {
 
     let used_bytes: u64 = pools.iter().map(|p| p.used_bytes).sum();
     let walked_bytes: u64 = pools.iter().map(|p| p.walked_bytes).sum();
-    let coverage_percent = percent(walked_bytes, used_bytes);
+    // Overcounting within one pool cannot cover missing bytes in another.
+    let covered_bytes = pools.iter().map(|p| p.walked_bytes.min(p.used_bytes)).sum();
+    let coverage_percent = percent(covered_bytes, used_bytes);
 
     // Separate disks we did not walk: informational, not part of coverage.
     let scanned_pools: Vec<usize> = pools.iter().map(|p| p.pool).collect();

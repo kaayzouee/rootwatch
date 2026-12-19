@@ -65,6 +65,47 @@ fn big_fixture() -> Fixture {
 }
 
 #[test]
+fn overcount_in_one_pool_cannot_hide_missing_bytes_in_another() {
+    let fx = big_fixture();
+    let mut r = scan_fx(&fx);
+    with_pool(&mut r, 200 * GIB, 100 * GIB);
+    r.filesystems[0].walked_bytes = 130 * GIB;
+
+    let second_info = FilesystemInfo {
+        total_bytes: 200 * GIB,
+        available_bytes: 180 * GIB,
+        used_bytes: 20 * GIB,
+    };
+    r.pools.push(StoragePool {
+        label: "second pool".into(),
+        fstype: "ext4".into(),
+        kind: FsKind::Disk,
+        info: second_info.clone(),
+    });
+    let mut second = r.filesystems[0].clone();
+    second.id = 1;
+    second.mountpoint = "/second".into();
+    second.pool = 1;
+    second.info = second_info;
+    second.walked_bytes = GIB;
+    r.filesystems.push(second);
+
+    let a = analyze(&r, &AnalysisConfig::default());
+    assert_eq!(a.coverage.walked_bytes, 131 * GIB);
+    assert_eq!(a.coverage.pools[1].coverage_percent, 5.0);
+    assert!((a.coverage.coverage_percent - 101.0 / 120.0 * 100.0).abs() < 0.001);
+    assert_eq!(a.coverage.completeness, Completeness::Substantial);
+    assert_eq!(a.confidence, ScanConfidence::Medium);
+    assert_ne!(a.overall.qualifier, Qualifier::Confirmed);
+    assert!(
+        a.coverage
+            .gaps
+            .iter()
+            .any(|g| g.kind == GapKind::SharedExtents)
+    );
+}
+
+#[test]
 fn low_coverage_scans_are_flagged_unreliable_and_undetermined() {
     let fx = big_fixture();
     let mut r = scan_fx(&fx);
