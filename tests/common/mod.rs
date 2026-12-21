@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 #![allow(dead_code)]
 use std::collections::HashSet;
 use std::fs;
