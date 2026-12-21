@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-only
 import os, pty, sys, time, select, signal, struct, fcntl, termios, re
 def run(args, keys, rows=30, cols=100, settle=0.15, timeout=20):
     pid, fd = pty.fork()
