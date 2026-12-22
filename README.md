@@ -1,448 +1,669 @@
 <p align="center">
-  <a href="CHANGELOG.md">
-    <img src="media/rootwatch-logo.png" alt="Rootwatch logo" width="760">
-  </a>
+  <img src="media/rootwatch-logo.png" alt="Rootwatch logo" width="500">
 </p>
 
-<p>Read-only Linux filesystem scanner with a SOC-style disk TUI.</p>
+<p align="center">
+  <i>Read-only Linux filesystem scanner with an interactive disk analysis TUI.</i>
+</p>
 
-<h1>Showcase</h1>
+<p align="center">
+  <a href="#overview">Overview</a> ·
+  <a href="#build-from-source">Build</a> ·
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#cli-reference">CLI Reference</a> ·
+  <a href="#interactive-tui">TUI</a> ·
+  <a href="#scan-accuracy">Coverage</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#development">Development</a>
+</p>
 
-<img width="922" alt="Rootwatch v0.4.0 scanned with sudo (in Coverage)" src="media/v0.4.0.showcase.png"/>
-<br>
-<h1>Overview</h1>
+## Overview
 
-<table border="1" cellpadding="5" cellspacing="0">
-  <tr>
-    <th colspan="2"><code>rootwatch [OPTIONS] [PATH]</code></th>
-  </tr>
-  <tr>
-    <td colspan="2">PATH defaults to <code>/</code></td>
-  </tr>
-</table>
+Rootwatch helps you investigate disk usage, identify large directories, and understand gaps in filesystem scan coverage.
 
-<br>
+It combines a Linux filesystem walker with directory analysis, storage-pool accounting, risk scoring, and an interactive terminal interface.
 
-<table border="1" cellpadding="5" cellspacing="0">
-  <thead>
-    <tr>
-      <th>Option</th>
-      <th>Description</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td><code>--scope root|all|select</code></td>
-      <td>which filesystems are entered (default: root)</td>
-    </tr>
-    <tr>
-      <td><code>--include MOUNT</code></td>
-      <td>enter this mountpoint too (repeatable)</td>
-    </tr>
-    <tr>
-      <td><code>--exclude PATH</code></td>
-      <td>never descend into an absolute PATH (repeatable)</td>
-    </tr>
-    <tr>
-      <td><code>--no-prune</code></td>
-      <td>do not prune /proc /sys /dev /run</td>
-    </tr>
-    <tr>
-      <td><code>--privileged</code></td>
-      <td>measure what permissions hide (re-runs via sudo)</td>
-    </tr>
-    <tr>
-      <td><code>--elevate-with CMD</code></td>
-      <td>elevation command (default: sudo)</td>
-    </tr>
-    <tr>
-      <td><code>--nix-gc</code></td>
-      <td>ask Nix for the garbage-collectable size using trusted helper paths when running as root</td>
-    </tr>
-    <tr>
-      <td><code>--tui</code></td>
-      <td>interactive terminal UI instead of the text report (see <a href="#interactive-tui---tui">Interactive TUI</a>)</td>
-    </tr>
-    <tr>
-      <td><code>--top N</code></td>
-      <td>rows per ranking in the text report</td>
-    </tr>
-  </tbody>
-</table>
+<p align="center">
+  <img src="media/v0.4.0.showcase.png" alt="Rootwatch dashboard 0.4.0 running on NixOS." width="600">
+</p>
 
-<h3>Pipeline and complexity</h3>
+### Features
 
-<p>N = entries, D = directories, M = mounts, K = rows shown, H = depth.</p>
+- **Read-only scanning**: inspect filesystem usage without modifying scanned files.
+- **Interactive TUI**: explore findings, directories, files, coverage, storage pools, and specialised zones.
+- **Coverage reporting**: understand how much of a filesystem was observed and why some space may be missing.
+- **Risk scoring**: prioritise directories using capacity, concentration, age, expected usage, and growth.
+- **Mount-aware traversal**: control which filesystems are entered and avoid counting bind-mounted content twice.
+- **Hard-link deduplication**: account for linked files using device and inode identity.
+- **Specialised analysis**: inspect temporary data, home directories, and Nix storage.
+- **Optional privilege comparison**: measure what ordinary permissions prevented the scan from observing.
 
-<table border="1" cellpadding="5" cellspacing="0">
-  <thead>
-    <tr>
-      <th>stage</th>
-      <th>cost</th>
-      <th>how</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td>mount discovery</td>
-      <td>O(M)</td>
-      <td><code>/proc/self/mountinfo</code> read once</td>
-    </tr>
-    <tr>
-      <td>traversal</td>
-      <td>O(N)</td>
-      <td>iterative DFS, <code>openat</code> + raw <code>getdents64</code>, O(H) open fds</td>
-    </tr>
-    <tr>
-      <td>metadata</td>
-      <td>O(N)</td>
-      <td><strong>one <code>statx</code> per entry</strong>, relative to the parent dir fd (inode, blocks, mtime, uid, nlink, mount id)</td>
-    </tr>
-    <tr>
-      <td>hard-link dedup</td>
-      <td>O(1)/entry</td>
-      <td>Fx-hashed <code>(dev, ino)</code> set, only for <code>nlink &gt; 1</code></td>
-    </tr>
-    <tr>
-      <td>classification</td>
-      <td>O(1)/dir</td>
-      <td>component trie stepped during the DFS; no path matching afterwards</td>
-    </tr>
-    <tr>
-      <td>aggregation</td>
-      <td>O(D)</td>
-      <td>arena of dir nodes, children always have larger ids than parents, one reverse pass</td>
-    </tr>
-    <tr>
-      <td>scoring</td>
-      <td>O(D)</td>
-      <td>one pass; reason strings built only for retained rows</td>
-    </tr>
-    <tr>
-      <td>ranking</td>
-      <td>O(D log K)</td>
-      <td>bounded min-heaps, no global sort</td>
-    </tr>
-    <tr>
-      <td>report / TUI</td>
-      <td>O(rows shown)</td>
-      <td>consumes the model, never touches the filesystem</td>
-    </tr>
-  </tbody>
-</table>
+---
 
-<p>Total: <strong>O(N + D log K + M)</strong>. Paths are rebuilt (O(depth)) only for rows that are displayed.</p>
+## Build from Source
 
-<p>Analysis of the tree takes 1 ms for the analysis pass and 0.13 ms for top-20 ranking in the benchmark environment. The remaining scan time is dominated by the kernel answering <code>statx</code>. Byte totals equal <code>du</code> exactly. Scanning is still single-threaded on purpose: profile first, parallelise only if benchmarks on real hardware justify it (the walker is isolated in <code>scanner.rs</code>).</p>
+### Requirements
 
-<h3>Filesystem model</h3>
+- Linux
+- Rust and Cargo
+- A UTF-8 terminal for the interactive TUI
 
-<ul>
-  <li><code>ScanScope::Root</code> (default): only the filesystem holding the scan root; other mounts are listed with the reason they were skipped.</li>
+Build the release binary.
 
-  <li><code>ScanScope::All</code>: plus recognized local disk-backed or tmpfs mounts. Pseudo (<code>proc</code>, <code>sysfs</code>, ...), network/FUSE and shared storage (<code>virtiofs</code>, <code>gfs2</code>, <code>ocfs2</code>, <code>fuseblk</code>), unrecognized mount types, overlay and squashfs/erofs image mounts are never entered implicitly. Local NTFS-3G mounts reported as <code>fuseblk</code> also require an explicit <code>--include</code>. Filesystem type alone cannot prove a block device is physically local.</li>
+```bash
+cargo build --release
+```
 
-  <li><code>ScanScope::Selected</code>: plus the mounts named with <code>--include</code>. An include forces a mount in regardless of kind, and implies its ancestor mounts.</li>
+Run it directly from the build directory.
 
-  <li>Mount identity per directory comes from <code>statx</code>'s <code>stx_mnt_id</code>, so bind mounts are detected (a bind of content that is scanned elsewhere is skipped, not double counted). <strong>Self binds</strong> - NixOS's read-only <code>/nix/store</code> - are recognised and traversed.</li>
+```bash
+./target/release/rootwatch --help
+```
 
-  <li>Filesystems are grouped into <strong>storage pools</strong>. On btrfs every subvolume reports the whole pool through <code>statvfs</code>, so <code>/</code>, <code>/nix</code> and <code>/home</code> must be judged together. This is what turns "95 GiB used, 520 MiB observed" from a mystery into an explicit "these sibling mounts share the pool and were not walked".</li>
-</ul>
+The examples below use `rootwatch` for readability. When running from the source tree, use `./target/release/rootwatch` unless the binary is already on your `PATH`.
 
-<h3>Scan accuracy</h3>
+---
 
-<p>Coverage is computed per pool. The report states a completeness level (COMPLETE ≥95%, SUBSTANTIAL ≥80%, PARTIAL ≥40%, MINIMAL), a confidence, and a list of causes for <code>used − walked</code>: skipped sibling mounts, permission-denied paths, I/O errors, pruned paths, shared extents (walked &gt; used), or unattributed metadata/snapshots/deleted-open files. Separate disks that were not scanned are listed but do not count against coverage. Subtree scans (<code>rootwatch /home/your-username</code>) are judged by errors only; whole-filesystem coverage is not applicable.</p>
+## Quick Start
 
-<p>When coverage is low the report says so next to every ranking (<code>[PROVISIONAL]</code> / <code>[UNRELIABLE]</code>), findings are marked as lower bounds (<code>&gt;=</code>), and the overall verdict becomes <em>at least X</em> or <em>UNDETERMINED</em> - never "healthy".</p>
+### Scan the root filesystem
 
-<h3>Scoring</h3>
+```bash
+rootwatch
+```
 
-<table border="1" cellpadding="5" cellspacing="0">
-  <thead>
-    <tr>
-      <th>Metric</th>
-      <th>Formula / value</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td>share</td>
-      <td><code>bytes on the pool / pool used * 100</code></td>
-    </tr>
-    <tr>
-      <td>urgency</td>
-      <td><code>0.1</code> up to 50% full, linear to <code>1.0</code> at 90%, <code>1.3</code> at 100%</td>
-    </tr>
-    <tr>
-      <td>weight</td>
-      <td>path class: <code>/tmp 2.0</code>, <code>/home 1.5</code>, <code>/var 1.25</code>, generic <code>1.0</code>, <code>/nix 0.75</code>, system <code>0.5</code></td>
-    </tr>
-    <tr>
-      <td>expected</td>
-      <td><code>0.8</code> expected, <code>1.0</code> notable, <code>1.5</code> suspicious</td>
-    </tr>
-    <tr>
-      <td>age</td>
-      <td><code>1 + 0.5 * stale fraction</code> (temp, 7d) | <code>1 + 0.25 * stale fraction</code> (home, 90d)</td>
-    </tr>
-    <tr>
-      <td>growth</td>
-      <td>up to <code>+40</code> when a Baseline is supplied: <code>40 * sat(rate %/day / 5) * sat(relative growth / 2)</code></td>
-    </tr>
-    <tr>
-      <td>score</td>
-      <td><code>min(100, share * urgency * weight * expected * age + growth)</code></td>
-    </tr>
-    <tr>
-      <td>severity</td>
-      <td><code>LOW &lt; 5 &lt;= MEDIUM &lt; 15 &lt;= HIGH &lt; 35 &lt;= CRITICAL</code></td>
-    </tr>
-  </tbody>
-</table>
+### Scan a directory
 
-<p>Directories whose single child holds ≥90% of their bytes are pass-through containers and are not reported themselves; the frontier is. A combined <strong>risk score</strong> is a bounded noisy-OR of capacity, concentration, temporary data, growth and blind-spot components. Per-pool scores, severity counters and per-node score/severity vectors (for a tree view) are in <code>AnalysisResult</code>.</p>
+```bash
+rootwatch "$HOME"
+```
 
-<h3>Specialised zones</h3>
+### Open the interactive TUI
 
-<ul>
-  <li><strong>Temporary data</strong> (<code>/tmp</code>, <code>/var/tmp</code>): per-zone age distribution, stale bytes (7 d / 30 d), owners, largest children and files, RAM-backed (tmpfs) detection, assessment (normal / large / stale).</li>
+```bash
+rootwatch --tui
+```
 
-  <li><strong>Home</strong> (<code>/home/*</code>, <code>/root</code>, each a zone): buckets (Downloads, .cache, .local, .cargo, .config, toolchains, other hidden, other), user-owned vs root-owned vs other-owned bytes, age distribution, largest files, detected projects (git, Cargo, Node, Python, Go, Nix, JVM, CMake) and their regenerable artifact directories (<code>target</code>, <code>node_modules</code>, <code>.venv</code>, ...).</li>
+### Explore a directory interactively
 
-  <li><strong>Nix</strong>: store size, path count, database/profile sizes, generations per profile, largest paths, largest packages with version counts, and with <code>--nix-gc</code> the garbage-collectable size from <code>nix-store --gc --print-dead</code> (falls back to <code>nix-collect-garbage --dry-run</code>). The estimate is read-only and rootwatch never runs a collection. When the process is already running as root, rootwatch resolves these helper commands only from absolute, root-owned paths whose canonical path and ancestors are not group- or other-writable; unsafe <code>PATH</code> entries are ignored.</li>
-</ul>
+```bash
+rootwatch --tui "$HOME"
+```
 
-<h3>Permissions</h3>
+### Include recognised local filesystems
 
-<p>Rootwatch never needs root. <code>--privileged</code> re-runs the selected scan configuration as a worker via <code>sudo</code> (or <code>--elevate-with</code>) and compares: bytes and entries hidden, coverage before/after, and the denied directories with their real sizes. The elevated worker receives the scan root plus the explicit scope, include, exclude, and pruning options selected by the user; it is not a separate arbitrary filesystem-query interface.</p>
+```bash
+rootwatch --scope all /
+```
 
-<h3>Library layout</h3>
+### Measure permission-related blind spots
 
-<p><code>lib.rs</code> exposes <code>scanner</code>, <code>model</code>, <code>mounts</code>, <code>zones</code>, <code>coverage</code>, <code>analysis</code>, <code>temp</code>, <code>home</code>, <code>nix</code>, <code>privilege</code>, <code>output</code>, <code>cli</code> and <code>tui</code>. The TUI consumes <code>ScanResult</code> (<code>DirectoryIndex</code> with <code>children()</code>, <code>path()</code>, <code>usage</code>) and <code>AnalysisResult</code>; nothing in the core depends on it.</p>
+```bash
+rootwatch --privileged /
+```
 
-<p><strong>Security:</strong> see <a href="SECURITY.md"><code>SECURITY.md</code></a> for the reporting process and security-sensitive behavior.</p>
+The privileged comparison uses `sudo` by default. Ordinary scans run without elevated privileges.
 
-<h2>Interactive TUI (<code>--tui</code>)</h2>
+---
 
-<table border="1" cellpadding="5" cellspacing="0">
-  <thead>
-    <tr>
-      <th>Command</th>
-      <th>Description</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td><code>rootwatch --tui</code></td>
-      <td>scan <code>/</code> and explore</td>
-    </tr>
-    <tr>
-      <td><code>rootwatch --tui --scope all /</code></td>
-      <td>scan <code>/</code> with the same scope options as the report</td>
-    </tr>
-    <tr>
-      <td><code>rootwatch --tui /home/your-username</code></td>
-      <td>scan and explore <code>/home/your-username</code></td>
-    </tr>
-  </tbody>
-</table>
+## CLI Reference
 
-<p>The text report remains the default; the TUI is opt-in. The scan runs on a worker thread, so the interface stays responsive while it works and shows live counters (entries, directories, allocated bytes, current path). <code>r</code> rescans without restarting.</p>
+```text
+rootwatch [OPTIONS] [PATH]
+```
 
-<h3>TUI architecture</h3>
+`PATH` defaults to `/`.
 
-<table border="1" cellpadding="5" cellspacing="0">
-  <thead>
-    <tr>
-      <th>Component</th>
-      <th>Role</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td><code>CLI -> report mode -> output.rs</code></td>
-      <td>text report output</td>
-    </tr>
-    <tr>
-      <td><code>CLI -> TUI mode -> tui/</code></td>
-      <td>interactive terminal UI</td>
-    </tr>
-    <tr>
-      <td><code>event.rs</code></td>
-      <td>one channel for keys, mouse, ticks and worker results</td>
-    </tr>
-    <tr>
-      <td><code>command.rs</code></td>
-      <td>raw keys -> semantic <code>Commands</code>; the only key map</td>
-    </tr>
-    <tr>
-      <td><code>state.rs</code></td>
-      <td><code>AppState</code> + per-view state; results are <code>Arc</code> and immutable</td>
-    </tr>
-    <tr>
-      <td><code>update.rs</code></td>
-      <td>events/commands -> state; pure, no I/O</td>
-    </tr>
-    <tr>
-      <td><code>worker.rs</code></td>
-      <td>scan + analysis off the UI thread</td>
-    </tr>
-    <tr>
-      <td><code>ui.rs</code></td>
-      <td>header / tabs / footer layout</td>
-    </tr>
-    <tr>
-      <td><code>widgets/</code></td>
-      <td>one render function per view, read-only</td>
-    </tr>
-    <tr>
-      <td><code>scanner -> ScanResult -> analysis -> AnalysisResult -> tui</code></td>
-      <td>data flow; the TUI never does filesystem I/O</td>
-    </tr>
-  </tbody>
-</table>
+| Option | Description |
+|---|---|
+| `-h`, `--help` | Show help. |
+| `-V`, `--version` | Show the version. |
+| `--scope root\|all\|select` | Select which filesystems to enter. Defaults to `root`. |
+| `--include MOUNT` | Include a mountpoint. Repeatable. |
+| `--exclude PATH` | Never descend into the specified absolute path. Repeatable. |
+| `--no-prune` | Disable default pruning of `/proc`, `/sys`, `/dev`, and `/run`. |
+| `--privileged` | Compare the scan with an elevated worker to measure permission-related gaps. |
+| `--elevate-with CMD` | Set the elevation command. Defaults to `sudo`. |
+| `--nix-gc` | Estimate Nix garbage-collectable size using trusted helper paths when running as root. |
+| `--tui` | Open the interactive terminal interface. |
+| `--top N` | Set the number of rows per ranking in the text report. Defaults to `20`. |
 
-<p>Views (number keys jump directly): <strong>1 Overview</strong>, <strong>2 Findings</strong>, <strong>3 Tree</strong>, <strong>4 Files</strong>, <strong>5 Coverage</strong>, <strong>6 Pools</strong>, <strong>7 Zones</strong> (temporary / home / Nix).</p>
+### Examples
 
-<p>Text captures of real renders are in <code>docs/screenshots/</code>.</p>
+| Command | Purpose |
+|---|---|
+| `rootwatch /var` | Inspect `/var`. |
+| `rootwatch --top 30 /` | Display up to 30 rows per ranking. |
+| `rootwatch --tui "$HOME"` | Explore home-directory usage. |
+| `rootwatch --scope all /` | Scan recognised local filesystems and tmpfs mounts. |
+| `rootwatch --include /mnt/data /` | Explicitly include a mountpoint. |
+| `rootwatch --exclude /var/cache /` | Skip a directory during traversal. |
+| `rootwatch --privileged /` | Compare ordinary and elevated scan visibility. |
+| `rootwatch --nix-gc /` | Include the Nix garbage-collectable size estimate. |
 
-<h3>Keys</h3>
+> Note: `--include` implicitly selects `--scope select` unless `--scope all` is specified.
+---
 
-<table border="1" cellpadding="5" cellspacing="0">
-  <thead>
-    <tr>
-      <th>key</th>
-      <th>action</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td><code>j</code> <code>k</code> / <code>↑</code> <code>↓</code></td>
-      <td>move selection</td>
-    </tr>
-    <tr>
-      <td><code>h</code> <code>l</code> / <code>←</code> <code>→</code></td>
-      <td>tree: collapse / expand · zones: switch type</td>
-    </tr>
-    <tr>
-      <td><code>Enter</code></td>
-      <td>open details; in tree search, show the hit in the tree</td>
-    </tr>
-    <tr>
-      <td><code>Esc</code></td>
-      <td>close details / clear filter</td>
-    </tr>
-    <tr>
-      <td><code>Tab</code> / <code>Shift-Tab</code>, <code>1</code>-<code>7</code></td>
-      <td>next / previous view, jump to a view</td>
-    </tr>
-    <tr>
-      <td><code>g</code> <code>G</code>, <code>PgUp</code> <code>PgDn</code></td>
-      <td>top / bottom, page (<code>Ctrl-u</code> / <code>Ctrl-d</code>)</td>
-    </tr>
-    <tr>
-      <td><code>Space</code> <code>+</code> <code>-</code></td>
-      <td>tree: toggle / expand / collapse</td>
-    </tr>
-    <tr>
-      <td><code>/</code></td>
-      <td>search the current view (live; <code>Enter</code> keeps, <code>Esc</code> clears)</td>
-    </tr>
-    <tr>
-      <td><code>s</code></td>
-      <td>change sort (tree: size/name; files: size/age/path)</td>
-    </tr>
-    <tr>
-      <td><code>r</code></td>
-      <td>rescan</td>
-    </tr>
-    <tr>
-      <td><code>?</code></td>
-      <td>help</td>
-    </tr>
-    <tr>
-      <td><code>CtrL-L</code></td>
-      <td>redraw</td>
-    </tr>
-    <tr>
-      <td><code>q</code> / <code>Ctrl-C</code></td>
-      <td>quit</td>
-    </tr>
-  </tbody>
-</table>
+## Interactive TUI
 
-<p>The mouse works (wheel, click a row, click a tab) but is never required.</p>
+Launch the TUI with `--tui`.
 
-<h3>Reading coverage in the UI</h3>
+```bash
+rootwatch --tui
+```
 
-<p>Rootwatch compares what it walked with what the filesystem <em>says</em> is used.</p>
+The TUI accepts the same scan scope options as the text report.
 
-<p>The result is shown as a badge everywhere it matters:</p>
+```bash
+rootwatch --tui --scope all /
+rootwatch --tui "$HOME"
+```
 
-<table border="1" cellpadding="5" cellspacing="0">
-  <thead>
-    <tr>
-      <th>level</th>
-      <th>meaning</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td>COMPLETE</td>
-      <td>&gt;= 95% of used space was seen</td>
-    </tr>
-    <tr>
-      <td>SUBSTANTIAL</td>
-      <td>&gt;= 80%</td>
-    </tr>
-    <tr>
-      <td>PARTIAL</td>
-      <td>&gt;= 40%</td>
-    </tr>
-    <tr>
-      <td>MINIMAL</td>
-      <td>&lt; 40%: rankings say little about where the space went</td>
-    </tr>
-  </tbody>
-</table>
+The text report remains the default output. The TUI runs scanning and analysis on a worker thread to keep the interface responsive.
 
-<p>Anything below COMPLETE puts a banner at the top of the Overview. Rankings are marked <strong>PROVISIONAL</strong> (PARTIAL/SUBSTANTIAL) or <strong>UNRELIABLE</strong> (MINIMAL) in the text report, and sizes are shown as lower bounds (<code>≥</code>) in the TUI. The overall verdict is then "at least HIGH" or <strong>UNDETERMINED</strong> rather than "healthy". The Coverage view explains the gap: skipped sibling mounts that share a btrfs pool, permission-denied paths, pruned paths, I/O errors, shared extents. Scans of a directory (not a whole filesystem) are judged by errors only and say <code>n/a (subtree scan)</code>.</p>
+During a scan, the interface displays live counters for entries, directories, allocated bytes, and the current path.
 
-<h3>Terminal requirements</h3>
+Press `r` to rescan without restarting the interface.
 
-<p>At least <strong>80x24</strong>, a UTF-8 locale and a terminal that supports the alternate screen (any modern emulator, tmux, screen). Mouse reporting is optional. Below 80x24 the UI shows "Terminal too small" instead of drawing. stdin and stdout must be a tty.</p>
+### Views
 
-<p><code>--privileged</code> cannot be combined with the TUI. To run the TUI as root, invoke <code>sudo rootwatch --tui</code> directly.</p>
+| Key | View | Purpose |
+|---|---|---|
+| `1` | Overview | Review overall usage and risk indicators. |
+| `2` | Findings | Inspect ranked directory findings. |
+| `3` | Tree | Browse the directory hierarchy. |
+| `4` | Files | Explore ranked files. |
+| `5` | Coverage | Investigate scan completeness and visibility gaps. |
+| `6` | Pools | Review storage-pool accounting. |
+| `7` | Zones | Explore temporary, home, and Nix analysis. |
 
-<h3>Checks</h3>
+Text captures of actual TUI renders are available in [docs/screenshots](docs/screenshots/).
 
-<table border="1" cellpadding="5" cellspacing="0">
-  <thead>
-    <tr>
-      <th>Command</th>
-      <th>Description</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td><code>cargo test</code></td>
-      <td>unit, scanner, analysis and TUI tests</td>
-    </tr>
-    <tr>
-      <td><code>cargo build --release &amp;&amp; python3 scripts/pty_smoke.py</code></td>
-      <td>real binary on a pty</td>
-    </tr>
-    <tr>
-      <td><code>cargo build --release --example panic_probe &amp;&amp; python3 scripts/pty_panic.py</code></td>
-      <td>run the panic probe on a pty</td>
-    </tr>
-    <tr>
-      <td><code>cargo run --release --example tui_screens -- docs/screenshots</code></td>
-      <td>regenerate TUI screenshot captures</td>
-    </tr>
-    <tr>
-      <td><code>cargo run --release --example tui_bench -- /some/big/tree</code></td>
-      <td>measure per-frame TUI cost</td>
-    </tr>
-  </tbody>
-</table>
+### Keyboard Controls
+
+| Key | Action |
+|---|---|
+| `j` / `k` or `↑` / `↓` | Move selection. |
+| `h` / `l` or `←` / `→` | Collapse or expand tree nodes, or switch zone types. |
+| `Enter` | Open details or reveal a search result in the tree. |
+| `Esc` | Close details or clear the current filter. |
+| `Tab` / `Shift-Tab` | Move between views. |
+| `1`–`7` | Jump directly to a view. |
+| `g` / `G` | Move to the top or bottom. |
+| `PgUp` / `PgDn` | Move one page. |
+| `Ctrl-U` / `Ctrl-D` | Page up or down. |
+| `Space` / `+` / `-` | Toggle, expand, or collapse tree nodes. |
+| `/` | Search the current view. |
+| `s` | Change sorting in the tree or files view. |
+| `r` | Rescan. |
+| `?` | Show help. |
+| `Ctrl-L` | Redraw the screen. |
+| `q` / `Ctrl-C` | Quit. |
+
+Search updates as you type. Press `Enter` to keep the filter or `Esc` to clear it.
+
+The tree supports size and name sorting. The files view supports size, age, and path sorting.
+
+Mouse input supports scrolling, selecting rows, and switching tabs.
+
+### Terminal Requirements
+
+- Minimum terminal size of **80 × 24**.
+- UTF-8 locale.
+- Alternate-screen support.
+- Both stdin and stdout must be connected to a TTY.
+
+Below the minimum size, the interface displays `Terminal too small`.
+
+`--privileged` cannot be combined with `--tui`. To run the TUI as root, launch it directly with elevation.
+
+```bash
+sudo rootwatch --tui
+```
+
+---
+
+## Scan Accuracy
+
+Rootwatch compares the space observed during traversal with the space reported as used by the filesystem.
+
+Coverage is calculated per storage pool. The report includes a completeness level, confidence, and possible explanations for the difference between filesystem usage and walked bytes.
+
+### Coverage Levels
+
+| Level | Observed usage | Interpretation |
+|---|---:|---|
+| `COMPLETE` | ≥ 95% | Most reported used space was observed. |
+| `SUBSTANTIAL` | ≥ 80% and < 95% | Most usage was observed, with some gaps. |
+| `PARTIAL` | ≥ 40% and < 80% | A significant portion of usage remains unexplained. |
+| `MINIMAL` | < 40% | Rankings provide limited insight into total usage. |
+
+### Understanding Coverage Gaps
+
+The difference between used and walked space may include:
+
+- **Skipped sibling mounts**: other mounts sharing the same storage pool.
+- **Permission-denied paths**: directories inaccessible to the current user.
+- **I/O errors**: entries that could not be read successfully.
+- **Pruned paths**: directories intentionally excluded from traversal.
+- **Shared extents**: storage counted across files that share underlying blocks.
+- **Unattributed usage**: metadata, snapshots, or deleted files still held open.
+
+Separate disks that were not scanned are listed without reducing coverage for the scanned pool.
+
+### Low-Coverage Behaviour
+
+When coverage is below `COMPLETE`, Rootwatch displays a warning in the Overview.
+
+The text report marks rankings as `PROVISIONAL` or `UNRELIABLE`, depending on the coverage level. The TUI marks observed sizes as lower bounds with `≥` where appropriate.
+
+The overall verdict may become `at least HIGH` or `UNDETERMINED` when visibility is insufficient.
+
+The **Coverage** view explains the available evidence for each gap.
+
+### Subtree Scans
+
+A scan of an individual directory cannot establish whole-filesystem coverage.
+
+```bash
+rootwatch "$HOME"
+```
+
+Subtree scans are assessed using encountered errors and display `n/a (subtree scan)` for filesystem coverage.
+
+---
+
+## Filesystem Model
+
+Rootwatch uses mount information to determine which filesystems to enter and how to account for their usage.
+
+### Scan Scopes
+
+| Scope | Behaviour |
+|---|---|
+| `root` | Scan only the filesystem containing the scan root. List other mounts with their skip reasons. |
+| `all` | Include recognised local disk-backed filesystems and tmpfs mounts. |
+| `select` | Scan the root filesystem and explicitly included mounts. |
+
+An explicit `--include` forces the selected mount into the scan regardless of filesystem kind and implies its ancestor mounts.
+
+### Mount Classification
+
+Under `--scope all`, Rootwatch does not implicitly enter:
+
+- Pseudo filesystems such as `proc` and `sysfs`.
+- Network filesystems and FUSE mounts.
+- Shared storage such as `virtiofs`, `gfs2`, and `ocfs2`.
+- Unrecognised filesystem types.
+- Overlay filesystems.
+- Image filesystems such as squashfs and erofs.
+
+Local NTFS-3G mounts reported as `fuseblk` require an explicit `--include`.
+
+Filesystem type alone cannot establish whether a block device is physically local.
+
+### Bind Mounts
+
+Mount identity is obtained from `statx` using `stx_mnt_id`.
+
+Bind mounts pointing to content already scanned elsewhere are skipped to avoid double counting.
+
+Self-bind mounts, including NixOS's read-only `/nix/store`, are recognised and traversed.
+
+### Storage Pools
+
+Filesystems are grouped into storage pools for coverage accounting.
+
+On btrfs, multiple subvolumes may report usage for the same underlying pool through `statvfs`. Mounts such as `/`, `/nix`, and `/home` must therefore be assessed together.
+
+This allows Rootwatch to explain when a large difference between reported usage and observed bytes comes from sibling mounts that were excluded from traversal.
+
+---
+
+## Risk Scoring
+
+Rootwatch scores directory findings using capacity, path classification, expected usage, age, and growth.
+
+Scores help prioritise investigation. Coverage determines how confidently findings can be interpreted.
+
+### Scoring Metrics
+
+| Metric | Formula or value |
+|---|---|
+| Share | `bytes on the pool / pool used * 100` |
+| Urgency | `0.1` up to 50% full, increasing linearly to `1.0` at 90% and `1.3` at 100%. |
+| Weight | Path-class multiplier. |
+| Expected | `0.8` for expected, `1.0` for notable, `1.5` for suspicious. |
+| Age | `1 + 0.5 * stale fraction` for temporary data, or `1 + 0.25 * stale fraction` for home data. |
+| Growth | Up to `+40` when a baseline is supplied. |
+| Score | `min(100, share * urgency * weight * expected * age + growth)` |
+
+### Path Weights
+
+| Path class | Weight |
+|---|---:|
+| `/tmp` | 2.0 |
+| `/home` | 1.5 |
+| `/var` | 1.25 |
+| Generic | 1.0 |
+| `/nix` | 0.75 |
+| System | 0.5 |
+
+### Severity
+
+| Severity | Score |
+|---|---:|
+| `LOW` | < 5 |
+| `MEDIUM` | ≥ 5 and < 15 |
+| `HIGH` | ≥ 15 and < 35 |
+| `CRITICAL` | ≥ 35 |
+
+### Age and Growth
+
+Temporary data uses a 7-day stale threshold for scoring. Home data uses a 90-day threshold.
+
+When a baseline is supplied, growth contributes up to 40 points.
+
+```text
+40 * sat(rate %/day / 5) * sat(relative growth / 2)
+```
+
+### Directory Findings
+
+Directories whose largest child contains at least 90% of their bytes are treated as pass-through containers.
+
+The finding is reported at the resulting frontier to reduce repetitive rankings of nested directories.
+
+### Combined Risk
+
+The overall risk score combines capacity, concentration, temporary data, growth, and blind-spot components using a bounded noisy-OR.
+
+`AnalysisResult` contains per-pool scores, severity counters, and per-node score and severity vectors used by the tree view.
+
+---
+
+## Specialised Zones
+
+Rootwatch provides additional analysis for temporary data, home directories, and Nix storage.
+
+### Temporary Data
+
+The temporary zone covers `/tmp` and `/var/tmp`.
+
+Analysis includes:
+
+- Age distribution and stale bytes at 7-day and 30-day thresholds.
+- Ownership breakdown.
+- Largest child directories and files.
+- RAM-backed filesystem detection.
+- Normal, large, or stale assessments.
+
+### Home Directories
+
+Each directory under `/home` and `/root` is analysed as a home zone.
+
+Analysis includes:
+
+- Usage by category such as Downloads, `.cache`, `.local`, `.cargo`, `.config`, toolchains, other hidden files, and other data.
+- User-owned, root-owned, and other-owned bytes.
+- Age distribution and largest files.
+- Project detection for Git, Cargo, Node, Python, Go, Nix, JVM, and CMake.
+- Regenerable project artifacts such as `target`, `node_modules`, and `.venv`.
+
+### Nix
+
+Nix analysis includes:
+
+- Store size and path count.
+- Database and profile sizes.
+- Generations per profile.
+- Largest store paths.
+- Largest packages and version counts.
+
+Use `--nix-gc` to request a garbage-collectable size estimate.
+
+```bash
+rootwatch --nix-gc /
+```
+
+Rootwatch obtains the estimate using `nix-store --gc --print-dead`, with `nix-collect-garbage --dry-run` as a fallback.
+
+The estimate is read-only. Rootwatch never runs a garbage collection.
+
+When already running as root, Rootwatch resolves these helpers only from absolute, root-owned paths whose canonical path and ancestors are not group- or other-writable. Unsafe `PATH` entries are ignored.
+
+---
+
+## Permissions
+
+Ordinary scans do not require root privileges.
+
+Some directories may be inaccessible to the current user. Rootwatch reports these gaps as part of coverage analysis.
+
+### Privileged Comparison
+
+```bash
+rootwatch --privileged /
+```
+
+The privileged comparison reruns the selected scan configuration through an elevated worker using `sudo` by default.
+
+It compares:
+
+- Bytes and entries hidden by permissions.
+- Coverage before and after elevation.
+- Denied directories and their observed sizes.
+
+The worker receives the selected scan root and explicit scope, include, exclude, and pruning options.
+
+To use another elevation command, set `--elevate-with`.
+
+```bash
+rootwatch --privileged --elevate-with doas /
+```
+> Note: The selected elevation command must be installed and configured on the system.
+
+The elevated worker performs the selected scan configuration and does not expose a separate arbitrary filesystem-query interface.
+
+For security reporting and security-sensitive behaviour, see [SECURITY.md](SECURITY.md).
+
+---
+
+## Architecture
+
+Rootwatch separates filesystem traversal, analysis, and presentation.
+
+The text report and TUI consume the scan and analysis results. Presentation code does not perform filesystem traversal.
+
+### Pipeline and Complexity
+
+| Stage | Cost | Implementation |
+|---|---|---|
+| Mount discovery | `O(M)` | Read `/proc/self/mountinfo` once. |
+| Traversal | `O(N)` | Iterative DFS using `openat` and raw `getdents64`, with `O(H)` open file descriptors. |
+| Metadata | `O(N)` | One `statx` per entry, relative to the parent directory fd. |
+| Hard-link deduplication | `O(1)` per entry, expected | Fx-hashed `(dev, ino)` set for entries with `nlink > 1`. |
+| Classification | `O(1)` per directory, expected | Step through a component trie during traversal. |
+| Aggregation | `O(D)` | Reverse pass over an arena of directory nodes. |
+| Scoring | `O(D)` | Score directories in one pass and build reason strings for retained rows. |
+| Ranking | `O(D log K)` | Use bounded min-heaps. |
+| Report rendering | Proportional to displayed output | Consume the existing model. |
+
+Where:
+
+- `N` is the number of entries.
+- `D` is the number of directories.
+- `M` is the number of mounts.
+- `K` is the number of rows retained per ranking.
+- `H` is the directory depth.
+
+The core scan and ranking cost is approximately:
+
+```text
+O(N + D log K + M)
+```
+
+Paths are reconstructed in `O(depth)` time for displayed rows.
+
+### Traversal
+
+The walker uses an iterative depth-first traversal.
+
+Directory entries are read through `getdents64`, and metadata is retrieved using `statx` relative to the parent directory file descriptor.
+
+The collected metadata includes inode identity, allocated blocks, modification time, ownership, link count, and mount identity.
+
+### Aggregation
+
+Directory nodes are stored in an arena where children have larger IDs than their parents.
+
+This allows directory totals to be accumulated in a single reverse pass.
+
+### Ranking
+
+Rankings use bounded min-heaps to retain the highest-scoring rows.
+
+This avoids sorting every directory globally when only the top `K` results are needed.
+
+### Performance
+
+In the benchmark environment, the analysis pass takes approximately 1 ms and top-20 ranking takes approximately 0.13 ms.
+
+The remaining scan time is dominated by filesystem metadata calls.
+
+The walker remains single-threaded. Parallel traversal should be evaluated against benchmarks on real hardware before being introduced.
+
+The walker is isolated in `scanner.rs`.
+
+### Library Layout
+
+| Module | Responsibility |
+|---|---|
+| `scanner` | Filesystem traversal and metadata collection. |
+| `model` | Scan results and directory data structures. |
+| `mounts` | Mount discovery, classification, and identity. |
+| `zones` | Specialised zone classification. |
+| `coverage` | Coverage and storage-pool accounting. |
+| `analysis` | Scoring, ranking, and risk analysis. |
+| `temp` | Temporary-data analysis. |
+| `home` | Home-directory analysis. |
+| `nix` | Nix storage analysis. |
+| `privilege` | Elevated worker and permission comparison. |
+| `output` | Text report rendering. |
+| `cli` | Command-line parsing. |
+| `tui` | Interactive terminal interface. |
+
+`lib.rs` exposes the core modules.
+
+The TUI consumes `ScanResult` and `AnalysisResult`. `DirectoryIndex` provides access to `children()`, `path()`, and `usage`.
+
+The core library has no dependency on the TUI.
+
+---
+
+## TUI Architecture
+
+The TUI uses an event-driven architecture with scanning and analysis performed outside the UI thread.
+
+| Component | Role |
+|---|---|
+| `event.rs` | Receives keyboard, mouse, tick, and worker events through a shared channel. |
+| `command.rs` | Maps raw input to semantic commands. |
+| `state.rs` | Stores `AppState` and per-view state. Results are shared through immutable `Arc` values. |
+| `update.rs` | Applies events and commands to state without filesystem I/O. |
+| `worker.rs` | Runs scanning and analysis off the UI thread. |
+| `ui.rs` | Lays out the header, tabs, and footer. |
+| `widgets/` | Contains read-only render functions for each view. |
+
+The data flow is:
+
+```text
+scanner → ScanResult → analysis → AnalysisResult → tui
+```
+
+The text report uses the same underlying scan and analysis model.
+
+---
+
+## Development
+
+### Run Tests
+
+```bash
+cargo test
+```
+
+This runs the unit, scanner, analysis, and TUI tests.
+
+### Release Build
+
+```bash
+cargo build --release
+```
+
+### PTY Smoke Test
+
+```bash
+cargo build --release
+python3 scripts/pty_smoke.py
+```
+
+Exercises the release binary in a pseudo-terminal.
+
+### PTY Panic Test
+
+```bash
+cargo build --release --example panic_probe
+python3 scripts/pty_panic.py
+```
+
+Runs the panic probe in a pseudo-terminal to check terminal recovery behaviour.
+
+### Regenerate TUI Captures
+
+```bash
+cargo run --release --example tui_screens -- docs/screenshots
+```
+
+Generates text captures of the TUI views.
+
+### Benchmark TUI Rendering
+
+```bash
+cargo run --release --example tui_bench -- /some/big/tree
+```
+
+Measures per-frame TUI rendering cost against the selected directory tree.
+
+### Development Commands
+
+| Command | Purpose |
+|---|---|
+| `cargo test` | Run the test suite. |
+| `cargo build --release` | Build the release binary. |
+| `python3 scripts/pty_smoke.py` | Exercise the release binary on a PTY. |
+| `python3 scripts/pty_panic.py` | Exercise the panic probe on a PTY. |
+| `cargo run --release --example tui_screens -- docs/screenshots` | Regenerate TUI captures. |
+| `cargo run --release --example tui_bench -- /some/big/tree` | Benchmark TUI rendering. |
+
+---
+
+## Security
+
+Rootwatch is designed for read-only filesystem inspection.
+
+Ordinary scans do not require elevation. Privileged comparisons and optional Nix helpers have separate execution paths described in the sections above.
+
+See [SECURITY.md](SECURITY.md) for security-sensitive behaviour and vulnerability reporting.
+
+---
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md) for release history.
+
+---
+
+## License
+
+Rootwatch is licensed under the [GNU General Public License v3.0 only](LICENSE) (`GPL-3.0-only`).
